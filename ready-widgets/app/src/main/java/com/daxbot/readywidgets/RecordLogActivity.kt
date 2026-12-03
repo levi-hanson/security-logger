@@ -36,6 +36,11 @@ class RecordLogActivity : Activity() {
     private var listening = false
     private var stopping = false
     private var saved = false
+    /** True once the current listening stretch has reported its end; later callbacks from it are ignored. */
+    private var stretchDone = true
+    private var lastSegment = ""
+    private var startedAt = 0L
+    private var lastWordsAt = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -67,6 +72,22 @@ class RecordLogActivity : Activity() {
     }
 
     private fun startListening() {
+        if (!stretchDone) return
+        val now = System.currentTimeMillis()
+        if (startedAt == 0L) {
+            startedAt = now
+            lastWordsAt = now
+        }
+        // Stop on its own if left running (in a pocket, or forgotten), so it can't keep adding to the entry.
+        if (now - lastWordsAt > IDLE_LIMIT_MILLIS) {
+            autoStop("No speech for a while, so the entry was saved.")
+            return
+        }
+        if (now - startedAt > MAX_RECORDING_MILLIS) {
+            autoStop("Recording reached 15 minutes, so the entry was saved.")
+            return
+        }
+        stretchDone = false
         val r = recognizer ?: SpeechRecognizer.createSpeechRecognizer(this).also {
             it.setRecognitionListener(listener)
             recognizer = it
@@ -97,20 +118,27 @@ class RecordLogActivity : Activity() {
         override fun onEvent(eventType: Int, params: Bundle?) {}
 
         override fun onPartialResults(partialResults: Bundle?) {
-            partial = best(partialResults)
+            if (stretchDone) return
+            val heard = best(partialResults)
+            if (heard.isNotEmpty() && heard != partial) lastWordsAt = System.currentTimeMillis()
+            partial = heard
             show()
         }
 
         override fun onResults(results: Bundle?) {
-            val heard = best(results).ifEmpty { partial }
-            if (heard.isNotEmpty()) committed = join(committed, heard)
+            // Some phones report a stretch's end twice; adding it twice repeated the text.
+            if (stretchDone) return
+            stretchDone = true
+            appendHeard(best(results).ifEmpty { partial })
             partial = ""
             show()
             if (stopping) save() else if (listening) restartSoon()
         }
 
         override fun onError(error: Int) {
-            if (partial.isNotEmpty()) committed = join(committed, partial)
+            if (stretchDone) return
+            stretchDone = true
+            appendHeard(partial)
             partial = ""
             show()
             if (stopping) {
@@ -127,6 +155,34 @@ class RecordLogActivity : Activity() {
                 else -> typeInstead("Listening stopped (error $error). Finish by typing, then Save.")
             }
         }
+    }
+
+    /**
+     * Adds a finished stretch to the entry, skipping repeats: the same stretch reported twice, or a
+     * stretch that starts by repeating the previous one (only its new words are added).
+     */
+    private fun appendHeard(raw: String) {
+        val heard = raw.trim()
+        if (heard.isEmpty()) return
+        lastWordsAt = System.currentTimeMillis()
+        val words = heard.split(Regex("\\s+"))
+        val lastWords = lastSegment.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val same = { a: List<String>, b: List<String> -> a.map { it.lowercase() } == b.map { it.lowercase() } }
+        when {
+            lastWords.isNotEmpty() && same(words, lastWords) -> return
+            lastWords.isNotEmpty() && words.size > lastWords.size && same(words.take(lastWords.size), lastWords) ->
+                committed = join(committed, words.drop(lastWords.size).joinToString(" "))
+            committed.lowercase().endsWith(heard.lowercase()) -> return
+            else -> committed = join(committed, heard)
+        }
+        lastSegment = heard
+    }
+
+    private fun autoStop(message: String) {
+        listening = false
+        stopping = true
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        save()
     }
 
     private fun restartSoon(delay: Long = 150) {
@@ -226,5 +282,7 @@ class RecordLogActivity : Activity() {
 
     companion object {
         private const val REQUEST_MIC = 1
+        private const val IDLE_LIMIT_MILLIS = 90_000L
+        private const val MAX_RECORDING_MILLIS = 15 * 60_000L
     }
 }

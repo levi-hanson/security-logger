@@ -69,6 +69,33 @@ object CaptainsLog {
 
     fun refusedReason(context: Context): String? = prefs(context).getString("refused_reason", null)
 
+    /** Every entry still on the phone (waiting, then refused), oldest first, for review. */
+    fun entriesOnPhone(context: Context): List<JSONObject> = synchronized(lock) {
+        val all = ArrayList<JSONObject>()
+        for (list in listOf(pending(context), refused(context))) {
+            for (i in 0 until list.length()) all.add(list.getJSONObject(i))
+        }
+        all
+    }
+
+    /** Throws away the entries with these ids, wherever they wait. */
+    fun discard(context: Context, ids: Set<String>) {
+        synchronized(lock) {
+            fun without(list: JSONArray): String {
+                val rest = JSONArray()
+                for (i in 0 until list.length()) {
+                    val item = list.getJSONObject(i)
+                    if (item.optString("id") !in ids) rest.put(item)
+                }
+                return rest.toString()
+            }
+            prefs(context).edit()
+                .putString("pending", without(pending(context)))
+                .putString("refused", without(refused(context)))
+                .apply()
+        }
+    }
+
     /** Puts refused entries back in the queue, for after the sheet's script is fixed. */
     fun retryRefused(context: Context) {
         synchronized(lock) {

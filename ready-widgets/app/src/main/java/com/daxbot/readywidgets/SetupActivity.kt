@@ -1,6 +1,7 @@
 package com.daxbot.readywidgets
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.StatusBarManager
 import android.content.ComponentName
 import android.content.Intent
@@ -50,6 +51,7 @@ class SetupActivity : Activity() {
         }
         findViewById<Button>(R.id.log_tile).setOnClickListener { addTile() }
         logSend.setOnClickListener { sendLog() }
+        findViewById<Button>(R.id.log_review).setOnClickListener { reviewEntries() }
         findViewById<Button>(R.id.log_retry_refused).setOnClickListener {
             CaptainsLog.retryRefused(this)
             sendLog()
@@ -89,8 +91,42 @@ class SetupActivity : Activity() {
                 (CaptainsLog.refusedReason(this)?.let { " $it" } ?: ""))
         }
         findViewById<Button>(R.id.log_retry_refused).visibility = if (refused > 0) View.VISIBLE else View.GONE
+        findViewById<Button>(R.id.log_review).visibility = if (waiting + refused > 0) View.VISIBLE else View.GONE
         logStatus.text = parts.joinToString("\n")
         logSend.visibility = if (waiting > 0) View.VISIBLE else View.GONE
+    }
+
+    /** Lists the entries still on the phone so a bad one (a runaway recording) can be thrown away before it sends. */
+    private fun reviewEntries() {
+        val entries = CaptainsLog.entriesOnPhone(this)
+        if (entries.isEmpty()) {
+            showLog()
+            return
+        }
+        val zone = java.time.ZoneId.systemDefault()
+        val format = java.time.format.DateTimeFormatter.ofPattern("MMM d, h:mm a")
+        val labels = entries.map { entry ->
+            val at = try {
+                java.time.Instant.parse(entry.optString("at")).atZone(zone).format(format)
+            } catch (e: Exception) { "" }
+            val text = entry.optString("text").replace(Regex("\\s+"), " ")
+            val preview = if (text.length > 90) text.take(90) + "…" else text
+            "$at · ${"%,d".format(text.length)} characters\n$preview"
+        }.toTypedArray()
+        val checked = BooleanArray(entries.size)
+        AlertDialog.Builder(this)
+            .setTitle("Entries on the phone")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked -> checked[which] = isChecked }
+            .setPositiveButton("Discard checked") { _, _ ->
+                val ids = entries.filterIndexed { i, _ -> checked[i] }.map { it.optString("id") }.toSet()
+                if (ids.isNotEmpty()) {
+                    CaptainsLog.discard(this, ids)
+                    Toast.makeText(this, "Discarded ${ids.size}", Toast.LENGTH_SHORT).show()
+                }
+                showLog()
+            }
+            .setNegativeButton("Close", null)
+            .show()
     }
 
     private fun saveLogEndpoint() {

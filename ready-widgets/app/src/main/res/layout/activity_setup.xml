@@ -127,6 +127,14 @@
             android:textSize="14sp" />
 
         <Button
+            android:id="@+id/log_review"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Review entries on the phone"
+            android:visibility="gone" />
+
+        <Button
             android:id="@+id/log_retry_refused"
             style="?android:attr/borderlessButtonStyle"
             android:layout_width="match_parent"
