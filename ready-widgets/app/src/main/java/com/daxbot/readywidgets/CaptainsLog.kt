@@ -142,9 +142,11 @@ object CaptainsLog {
         if (text.length <= MAX_PART) return first
         val pieces = ArrayList<String>()
         var rest = text.trim()
-        while (rest.length > MAX_PART) {
-            var cut = rest.lastIndexOf(' ', MAX_PART)
-            if (cut < MAX_PART / 2) cut = MAX_PART
+        // Leave room for the "(part 1 of N) " label, so a labelled part doesn't get split again.
+        val room = MAX_PART - 40
+        while (rest.length > room) {
+            var cut = rest.lastIndexOf(' ', room)
+            if (cut < room / 2) cut = room
             pieces.add(rest.substring(0, cut).trim())
             rest = rest.substring(cut).trim()
         }

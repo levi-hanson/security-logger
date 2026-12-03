@@ -38,7 +38,6 @@ class RecordLogActivity : Activity() {
     private var saved = false
     /** True once the current listening stretch has reported its end; later callbacks from it are ignored. */
     private var stretchDone = true
-    private var lastSegment = ""
     private var startedAt = 0L
     private var lastWordsAt = 0L
 
@@ -157,25 +156,11 @@ class RecordLogActivity : Activity() {
         }
     }
 
-    /**
-     * Adds a finished stretch to the entry, skipping repeats: the same stretch reported twice, or a
-     * stretch that starts by repeating the previous one (only its new words are added).
-     */
+    /** Adds a finished stretch of speech to the entry, without the words it repeats (see [merge]). */
     private fun appendHeard(raw: String) {
-        val heard = raw.trim()
-        if (heard.isEmpty()) return
+        if (raw.isBlank()) return
         lastWordsAt = System.currentTimeMillis()
-        val words = heard.split(Regex("\\s+"))
-        val lastWords = lastSegment.split(Regex("\\s+")).filter { it.isNotEmpty() }
-        val same = { a: List<String>, b: List<String> -> a.map { it.lowercase() } == b.map { it.lowercase() } }
-        when {
-            lastWords.isNotEmpty() && same(words, lastWords) -> return
-            lastWords.isNotEmpty() && words.size > lastWords.size && same(words.take(lastWords.size), lastWords) ->
-                committed = join(committed, words.drop(lastWords.size).joinToString(" "))
-            committed.lowercase().endsWith(heard.lowercase()) -> return
-            else -> committed = join(committed, heard)
-        }
-        lastSegment = heard
+        committed = merge(committed, raw)
     }
 
     private fun autoStop(message: String) {
@@ -223,7 +208,7 @@ class RecordLogActivity : Activity() {
         saved = true
         handler.removeCallbacksAndMessages(null)
         recognizer?.cancel()
-        val entry = join(committed, partial).trim()
+        val entry = merge(committed, partial).trim()
         if (entry.isEmpty()) {
             Toast.makeText(this, "Nothing heard, so nothing was logged.", Toast.LENGTH_SHORT).show()
             finish()
@@ -267,21 +252,54 @@ class RecordLogActivity : Activity() {
 
     private fun show() {
         if (text.isFocusable) return
-        text.setText(join(committed, partial))
+        text.setText(merge(committed, partial))
         text.setSelection(text.text.length)
     }
 
     private fun best(bundle: Bundle?): String =
         bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
 
-    private fun join(a: String, b: String): String = when {
-        a.isBlank() -> b.trim()
-        b.isBlank() -> a.trim()
-        else -> a.trim() + " " + b.trim()
+    /**
+     * Joins a new stretch onto the entry. Some phones hand back each stretch with the stretches
+     * before it repeated at its start ("express interest", then "express interest in being a
+     * lead"), so when the new stretch opens by restating the end of the entry, that end is
+     * replaced by the new stretch (which also takes any word the recognizer corrected) instead
+     * of being added again. Matching allows about one differing word in twelve.
+     */
+    private fun merge(entry: String, stretch: String): String {
+        val heard = stretch.trim().split(WHITESPACE).filter { it.isNotEmpty() }
+        if (heard.isEmpty()) return entry.trim()
+        val words = entry.trim().split(WHITESPACE).filter { it.isNotEmpty() }
+        if (words.isEmpty()) return heard.joinToString(" ")
+        fun same(a: String, b: String) = a.trim('.', ',', '?', '!').equals(b.trim('.', ',', '?', '!'), ignoreCase = true)
+        var restated = 0
+        for (j in maxOf(0, words.size - 400) until words.size) {
+            val n = words.size - j
+            // A one-word tail ("express", then "express interest in…") counts only before a longer stretch.
+            if ((n < 2 && heard.size < 3) || !same(words[j], heard[0])) continue
+            // The stretch may restate the tail and go on, or be cut short partway through it.
+            val compared = minOf(n, heard.size)
+            var mismatches = 0
+            for (k in 0 until compared) if (!same(words[j + k], heard[k])) mismatches++
+            // A stretch shorter than the tail only counts as a repeat if it's long enough not to be a common phrase.
+            if (mismatches <= compared / 12 && (compared == n || (compared == heard.size && heard.size >= 4))) {
+                restated = n
+                break
+            }
+        }
+        return if (restated > 0 && heard.size >= restated) {
+            (words.dropLast(restated) + heard).joinToString(" ")
+        } else if (restated > 0) {
+            // A shorter repeat of the tail adds nothing.
+            words.joinToString(" ")
+        } else {
+            (words + heard).joinToString(" ")
+        }
     }
 
     companion object {
         private const val REQUEST_MIC = 1
+        private val WHITESPACE = Regex("\\s+")
         private const val IDLE_LIMIT_MILLIS = 90_000L
         private const val MAX_RECORDING_MILLIS = 15 * 60_000L
     }
