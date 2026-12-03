@@ -127,6 +127,14 @@
             android:textSize="14sp" />
 
         <Button
+            android:id="@+id/log_retry_refused"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Try refused entries again"
+            android:visibility="gone" />
+
+        <Button
             android:id="@+id/log_send"
             style="?android:attr/borderlessButtonStyle"
             android:layout_width="match_parent"

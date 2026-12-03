@@ -56,30 +56,95 @@ object CaptainsLog {
         LogSyncJob.schedule(context)
     }
 
-    /** Sends waiting entries, oldest first, until one fails. Blocks. Returns how many were sent. */
+    /** The sheet refused an entry for what it holds, so sending it again as-is can't help. */
+    class RefusedException(message: String) : IOException(message)
+
+    /** Longest piece sent in one row; a longer entry goes as "part 1 of N" rows (older copies of the sheet script refuse over 20,000). */
+    private const val MAX_PART = 15_000
+
+    private fun refused(context: Context): JSONArray =
+        try { JSONArray(prefs(context).getString("refused", "[]")) } catch (e: Exception) { JSONArray() }
+
+    fun refusedCount(context: Context): Int = synchronized(lock) { refused(context).length() }
+
+    fun refusedReason(context: Context): String? = prefs(context).getString("refused_reason", null)
+
+    /** Puts refused entries back in the queue, for after the sheet's script is fixed. */
+    fun retryRefused(context: Context) {
+        synchronized(lock) {
+            val queue = pending(context)
+            val back = refused(context)
+            for (i in 0 until back.length()) queue.put(back.getJSONObject(i))
+            prefs(context).edit().putString("pending", queue.toString()).putString("refused", "[]")
+                .remove("refused_reason").apply()
+        }
+        LogSyncJob.schedule(context)
+    }
+
+    /**
+     * Sends waiting entries, oldest first. Stops at a send that fails (no connection, the sheet
+     * unreachable), so they keep their order; an entry the sheet refuses is set aside instead, so
+     * it can't hold up the ones after it. Blocks. Returns how many were sent.
+     */
     fun flush(context: Context): Int {
         val url = endpoint(context) ?: throw IOException("Add your sheet's web app address in the Ready Widgets app.")
         var sent = 0
         while (true) {
-            val entry = synchronized(lock) { pending(context).optJSONObject(0) } ?: break
+            val entry = synchronized(lock) { splitFirstIfLong(context) } ?: break
             try {
                 post(url, entry)
+                synchronized(lock) { removeFromQueue(context, entry, keep = false) }
+                sent++
+            } catch (e: RefusedException) {
+                synchronized(lock) { removeFromQueue(context, entry, keep = true) }
+                prefs(context).edit().putString("refused_reason", e.message).apply()
             } catch (e: IOException) {
                 prefs(context).edit().putString("error", e.message ?: e.javaClass.simpleName).apply()
                 throw e
             }
-            synchronized(lock) {
-                val queue = pending(context)
-                val rest = JSONArray()
-                for (i in 0 until queue.length()) {
-                    val item = queue.getJSONObject(i)
-                    if (item.optString("id") != entry.optString("id")) rest.put(item)
-                }
-                prefs(context).edit().putString("pending", rest.toString()).remove("error").apply()
-            }
-            sent++
         }
+        prefs(context).edit().remove("error").apply()
         return sent
+    }
+
+    /** Returns the first waiting entry, first splitting it into parts in the queue if it's too long for one row. */
+    private fun splitFirstIfLong(context: Context): JSONObject? {
+        val queue = pending(context)
+        val first = queue.optJSONObject(0) ?: return null
+        val text = first.optString("text")
+        if (text.length <= MAX_PART) return first
+        val pieces = ArrayList<String>()
+        var rest = text.trim()
+        while (rest.length > MAX_PART) {
+            var cut = rest.lastIndexOf(' ', MAX_PART)
+            if (cut < MAX_PART / 2) cut = MAX_PART
+            pieces.add(rest.substring(0, cut).trim())
+            rest = rest.substring(cut).trim()
+        }
+        if (rest.isNotEmpty()) pieces.add(rest)
+        val rebuilt = JSONArray()
+        pieces.forEachIndexed { i, piece ->
+            rebuilt.put(
+                JSONObject(first.toString())
+                    .put("id", first.optString("id") + "-p" + (i + 1))
+                    .put("text", "(part ${i + 1} of ${pieces.size}) $piece"),
+            )
+        }
+        for (i in 1 until queue.length()) rebuilt.put(queue.getJSONObject(i))
+        prefs(context).edit().putString("pending", rebuilt.toString()).apply()
+        return rebuilt.getJSONObject(0)
+    }
+
+    private fun removeFromQueue(context: Context, entry: JSONObject, keep: Boolean) {
+        val queue = pending(context)
+        val rest = JSONArray()
+        for (i in 0 until queue.length()) {
+            val item = queue.getJSONObject(i)
+            if (item.optString("id") != entry.optString("id")) rest.put(item)
+        }
+        val edit = prefs(context).edit().putString("pending", rest.toString())
+        if (keep) edit.putString("refused", refused(context).put(entry).toString())
+        edit.apply()
     }
 
     private fun post(url: String, entry: JSONObject) {
@@ -97,7 +162,7 @@ object CaptainsLog {
             val json = try { JSONObject(body) } catch (e: Exception) {
                 throw IOException("The sheet didn't answer as expected. Deploy its web app with access set to \"Anyone\".")
             }
-            if (!json.optBoolean("ok")) throw IOException("The sheet refused the entry: ${json.optString("error", "unknown reason")}")
+            if (!json.optBoolean("ok")) throw RefusedException("The sheet refused an entry: ${json.optString("error", "unknown reason")}")
         }
     }
 

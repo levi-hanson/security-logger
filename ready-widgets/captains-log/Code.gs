@@ -21,7 +21,8 @@ function doPost(e) {
     }
     const text = String(body.text || '').trim();
     if (!text) return json_({ ok: false, error: 'empty' });
-    if (text.length > 20000) return json_({ ok: false, error: 'too_long' });
+    // A cell holds up to 50,000 characters; the app sends longer entries as parts.
+    if (text.length > 45000) return json_({ ok: false, error: 'too_long' });
 
     const sheet = sheet_();
     const id = String(body.id || '');

@@ -50,6 +50,10 @@ class SetupActivity : Activity() {
         }
         findViewById<Button>(R.id.log_tile).setOnClickListener { addTile() }
         logSend.setOnClickListener { sendLog() }
+        findViewById<Button>(R.id.log_retry_refused).setOnClickListener {
+            CaptainsLog.retryRefused(this)
+            sendLog()
+        }
 
         Store(this).serverUrl?.let { server.setText(it) }
         signIn.setOnClickListener { startSignIn() }
@@ -79,6 +83,12 @@ class SetupActivity : Activity() {
         if (CaptainsLog.endpoint(this) == null) parts.add("No sheet address yet. Entries are kept on the phone until you add one.")
         if (waiting > 0) parts.add("$waiting ${if (waiting == 1) "entry is" else "entries are"} waiting to send.")
         if (waiting > 0) CaptainsLog.lastError(this)?.let { parts.add("Last try: $it") }
+        val refused = CaptainsLog.refusedCount(this)
+        if (refused > 0) {
+            parts.add("$refused ${if (refused == 1) "entry was" else "entries were"} refused by the sheet and kept on the phone." +
+                (CaptainsLog.refusedReason(this)?.let { " $it" } ?: ""))
+        }
+        findViewById<Button>(R.id.log_retry_refused).visibility = if (refused > 0) View.VISIBLE else View.GONE
         logStatus.text = parts.joinToString("\n")
         logSend.visibility = if (waiting > 0) View.VISIBLE else View.GONE
     }
